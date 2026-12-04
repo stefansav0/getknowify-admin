@@ -13,6 +13,11 @@
 # testing
 /coverage
 
+.open-next/
+.wrangler/
+.dev.vars*
+.env*
+
 # next.js
 /.next/
 /out/
