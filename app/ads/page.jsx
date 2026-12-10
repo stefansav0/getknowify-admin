@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import {
   Card,
@@ -23,6 +23,71 @@ import {
   X,
 } from "lucide-react";
 
+const adsApi = axios.create({
+  baseURL: "api/ads",
+});
+// Connect this instance to your existing authenticated admin API before deployment.
+
+const emptyForm = {
+  title: "",
+  advertiser: "",
+  image: "",
+  targetUrl: "",
+  placement: "HOME_TOP",
+  startDate: "",
+  endDate: "",
+  status: "active",
+  adType: "house",
+  countries: "ALL",
+  priority: 1,
+};
+
+const adTypes = {
+  house: "Own advertisement",
+  direct: "Direct advertiser",
+  affiliate: "Affiliate",
+};
+
+function campaignStatus(ad, now = Date.now()) {
+  if (ad.status !== "active") return "Paused";
+  const start = Date.parse(ad.startDate);
+  const end = Date.parse(ad.endDate);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "Invalid dates";
+  if (now < start) return "Scheduled";
+  if (now > end) return "Expired";
+  return "Running";
+}
+
+function dateLabel(value) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleDateString("en-GB", { timeZone: "UTC" })
+    : "—";
+}
+
+function dateInput(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime())
+    ? date.toISOString().slice(0, 10)
+    : "";
+}
+
+function imageUrl(value) {
+  if (value.startsWith("/") && !value.startsWith("//")) {
+    return new URL(value, "https://www.getknowify.com").href;
+  }
+  return httpUrl(value) ? value : "";
+}
+
+function httpUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 export default function AdsPage() {
   const [ads, setAds] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -30,16 +95,7 @@ export default function AdsPage() {
   const [showModal, setShowModal] = useState(false);
   const [editingAd, setEditingAd] = useState(null);
 
-  const emptyForm = {
-    title: "",
-    advertiser: "",
-    image: "",
-    targetUrl: "",
-    placement: "HOME_TOP",
-    startDate: "",
-    endDate: "",
-    status: "active",
-  };
+  const [loadError, setLoadError] = useState("");
 
   const [form, setForm] = useState(emptyForm);
 
@@ -47,25 +103,29 @@ export default function AdsPage() {
   // FETCH ADS
   // ============================================================
 
-  const fetchAds = async () => {
+  const fetchAds = useCallback(async () => {
     try {
       setLoading(true);
+      setLoadError("");
 
-      const response = await axios.get(`https://www.getknowify.com/api/ads`);
+      const response = await adsApi.get("");
 
       if (response.data?.success) {
         setAds(response.data.ads || []);
+      } else {
+        throw new Error(response.data?.message || "Failed to fetch advertisements");
       }
     } catch (error) {
       console.error("Failed to fetch ads:", error);
+      setLoadError(error.response?.data?.message || error.message || "Failed to fetch advertisements");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchAds();
-  }, []);
+  }, [fetchAds]);
 
   // ============================================================
   // FORM
@@ -95,13 +155,12 @@ export default function AdsPage() {
       image: ad.image || "",
       targetUrl: ad.targetUrl || "",
       placement: ad.placement || "HOME_TOP",
-      startDate: ad.startDate
-        ? new Date(ad.startDate).toISOString().split("T")[0]
-        : "",
-      endDate: ad.endDate
-        ? new Date(ad.endDate).toISOString().split("T")[0]
-        : "",
+      startDate: dateInput(ad.startDate),
+      endDate: dateInput(ad.endDate),
       status: ad.status || "active",
+      adType: ad.adType || "house",
+      countries: ad.countries?.length ? ad.countries.join(", ") : "ALL",
+      priority: ad.priority ?? 1,
     });
 
     setShowModal(true);
@@ -117,10 +176,44 @@ export default function AdsPage() {
     try {
       setSaving(true);
 
-      if (editingAd) {
-        await axios.put(`https://www.getknowify.com/api/ads/${editingAd._id}`, form);
-      } else {
-        await axios.post(`https://www.getknowify.com/api/ads`, form);
+      const countries = [...new Set(form.countries.toUpperCase().split(/[\s,]+/).filter(Boolean))];
+      if (!countries.length || countries.some(code => code !== "ALL" && !/^[A-Z]{2}$/.test(code))) {
+        throw new Error("Enter ALL or two-letter country codes, e.g. IN, US, GB.");
+      }
+      if (countries.includes("ALL") && countries.length > 1) {
+        throw new Error("Use ALL alone, or choose specific country codes.");
+      }
+      const priority = Number(form.priority);
+      if (!Number.isSafeInteger(priority) || priority < 1) {
+        throw new Error("Priority must be a positive whole number.");
+      }
+      if (!form.startDate || !form.endDate || form.endDate < form.startDate) {
+        throw new Error("End date must be on or after the start date.");
+      }
+      const image = imageUrl(form.image.trim());
+      const targetUrl = form.targetUrl.trim();
+      if (!httpUrl(image) || !httpUrl(targetUrl)) {
+        throw new Error("Enter valid HTTP or HTTPS image and destination URLs.");
+      }
+      if (!form.title.trim() || !form.advertiser.trim()) {
+        throw new Error("Title and advertiser are required.");
+      }
+      const payload = {
+        ...form,
+        title: form.title.trim(),
+        advertiser: form.advertiser.trim(),
+        image,
+        targetUrl,
+        countries,
+        priority,
+        startDate: `${form.startDate}T00:00:00.000Z`,
+        endDate: `${form.endDate}T23:59:59.999Z`,
+      };
+      const response = editingAd
+        ? await adsApi.put(`/${editingAd._id}`, payload)
+        : await adsApi.post("", payload);
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Failed to save advertisement");
       }
 
       setShowModal(false);
@@ -132,7 +225,7 @@ export default function AdsPage() {
       console.error("Save ad error:", error);
 
       alert(
-        error.response?.data?.message ||
+        error.response?.data?.message || error.message ||
           "Failed to save advertisement"
       );
     } finally {
@@ -152,7 +245,8 @@ export default function AdsPage() {
     if (!confirmed) return;
 
     try {
-      await axios.delete(`https://www.getknowify.com/api/ads/${id}`);
+      const response = await adsApi.delete(`/${id}`);
+      if (!response.data?.success) throw new Error(response.data?.message || "Delete failed");
 
       await fetchAds();
     } catch (error) {
@@ -174,10 +268,10 @@ export default function AdsPage() {
       const newStatus =
         ad.status === "active" ? "inactive" : "active";
 
-      await axios.put(`https://www.getknowify.com/api/ads/${ad._id}`, {
-        ...ad,
+      const response = await adsApi.put(`/${ad._id}`, {
         status: newStatus,
       });
+      if (!response.data?.success) throw new Error(response.data?.message || "Status update failed");
 
       await fetchAds();
     } catch (error) {
@@ -197,7 +291,7 @@ export default function AdsPage() {
   const totalAds = ads.length;
 
   const activeAds = ads.filter(
-    (ad) => ad.status === "active"
+    (ad) => campaignStatus(ad) === "Running"
   ).length;
 
   const totalImpressions = ads.reduce(
@@ -281,7 +375,7 @@ export default function AdsPage() {
         />
 
         <StatCard
-          title="Active Ads"
+          title="Running Ads"
           value={activeAds}
           icon={Power}
           color="green"
@@ -310,6 +404,13 @@ export default function AdsPage() {
 
       </div>
 
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+          <span>{loadError}</span>
+          <button onClick={fetchAds} className="rounded-lg border border-red-300 px-3 py-2 font-semibold">Retry</button>
+        </div>
+      )}
+
       {/* ADS */}
 
       <Card className="rounded-3xl border-0 bg-white shadow-md">
@@ -326,7 +427,9 @@ export default function AdsPage() {
 
         <CardContent className="p-0">
 
-          {ads.length === 0 ? (
+          {loadError ? (
+            <p className="p-6 text-sm text-zinc-500">Unable to load current campaigns.</p>
+          ) : ads.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
 
               <div className="mb-4 rounded-2xl bg-zinc-100 p-4">
@@ -359,21 +462,13 @@ export default function AdsPage() {
                 const adCtr =
                   ad.impressions > 0
                     ? (
-                        (ad.clicks / ad.impressions) *
+                        ((ad.clicks || 0) / ad.impressions) *
                         100
                       ).toFixed(2)
                     : "0.00";
 
-                const now = new Date();
-
-                const startDate = new Date(ad.startDate);
-                const endDate = new Date(ad.endDate);
-
-                const dateActive =
-                  now >= startDate && now <= endDate;
-
-                const isRunning =
-                  ad.status === "active" && dateActive;
+                const statusLabel = campaignStatus(ad);
+                const isRunning = statusLabel === "Running";
 
                 return (
                   <div
@@ -385,7 +480,7 @@ export default function AdsPage() {
 
                     <div className="h-24 w-full shrink-0 overflow-hidden rounded-xl border bg-zinc-50 lg:w-48">
                       <img
-                        src={ad.image}
+                        src={imageUrl(ad.image || "")}
                         alt={ad.title}
                         className="h-full w-full object-cover"
                       />
@@ -408,9 +503,7 @@ export default function AdsPage() {
                               : "bg-zinc-100 text-zinc-500"
                           }`}
                         >
-                          {isRunning
-                            ? "Running"
-                            : ad.status}
+                          {statusLabel}
                         </span>
 
                       </div>
@@ -428,13 +521,13 @@ export default function AdsPage() {
                         <span className="flex items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1 text-[11px] font-medium text-zinc-600">
                           <CalendarDays className="h-3 w-3" />
 
-                          {new Date(
-                            ad.startDate
-                          ).toLocaleDateString()}{" "}
-                          -{" "}
-                          {new Date(
-                            ad.endDate
-                          ).toLocaleDateString()}
+                          {dateLabel(ad.startDate)} - {dateLabel(ad.endDate)} (UTC)
+                        </span>
+                        <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700">
+                          {adTypes[ad.adType] || adTypes.house}
+                        </span>
+                        <span className="rounded-lg bg-zinc-100 px-2.5 py-1 text-[11px] font-semibold text-zinc-600">
+                          {ad.countries?.length ? ad.countries.join(", ") : "ALL"} · Priority {ad.priority ?? 1}
                         </span>
 
                       </div>
@@ -580,14 +673,14 @@ export default function AdsPage() {
                 name="image"
                 value={form.image}
                 onChange={handleChange}
-                placeholder="/ads/my-banner.jpg"
+                placeholder="https://www.getknowify.com/ads/my-banner.jpg"
                 required
               />
 
               {form.image && (
                 <div className="overflow-hidden rounded-xl border bg-zinc-50">
                   <img
-                    src={form.image}
+                    src={imageUrl(form.image)}
                     alt="Advertisement preview"
                     className="max-h-48 w-full object-contain"
                   />
@@ -614,9 +707,11 @@ export default function AdsPage() {
                     ["HOME_TOP", "Home - Top"],
                     ["HOME_MIDDLE", "Home - Middle"],
                     ["HOME_BOTTOM", "Home - Bottom"],
+                    ["HOME_SIDEBAR", "Home - Sidebar"],
                     ["ARTICLE_TOP", "Article - Top"],
                     ["ARTICLE_MIDDLE", "Article - Middle"],
                     ["ARTICLE_BOTTOM", "Article - Bottom"],
+                    ["ARTICLE_SIDEBAR", "Article - Sidebar"],
                   ]}
                 />
 
@@ -633,6 +728,35 @@ export default function AdsPage() {
 
               </div>
 
+              <div className="grid gap-5 md:grid-cols-2">
+                <FormSelect
+                  label="Advertisement Type"
+                  name="adType"
+                  value={form.adType}
+                  onChange={handleChange}
+                  options={Object.entries(adTypes)}
+                />
+                <FormField
+                  label="Priority (higher shows first)"
+                  name="priority"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={form.priority}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
+              <FormField
+                label="Target Countries (ALL or codes separated by commas)"
+                name="countries"
+                value={form.countries}
+                onChange={handleChange}
+                placeholder="ALL or IN, US, GB"
+                required
+              />
+              <p className="text-xs text-zinc-500">Examples: IN = India, US = United States, GB = United Kingdom. ALL = worldwide.</p>
+              <p className="text-xs text-zinc-500">Campaign dates use UTC. The end date includes the full selected day.</p>
               <div className="grid gap-5 md:grid-cols-2">
 
                 <FormField
@@ -777,6 +901,8 @@ function FormField({
   onChange,
   placeholder,
   type = "text",
+  min,
+  step,
   required = false,
 }) {
   return (
@@ -788,6 +914,8 @@ function FormField({
 
       <input
         type={type}
+        min={min}
+        step={step}
         name={name}
         value={value}
         onChange={onChange}
