@@ -18,6 +18,7 @@ function json(data: object, status = 200) {
   });
 }
 
+
 async function verifyAdmin(request: NextRequest) {
   try {
     const token = request.cookies.get("admin_token")?.value;
