@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
-import Script from "next/script";
+
+import { Suspense } from "react";
+
 import { Geist, Geist_Mono } from "next/font/google";
+
+import AdminNavbar from "@/components/AdminNavbar";
+
 import "./globals.css";
 
 // ==========================================
@@ -10,33 +15,37 @@ import "./globals.css";
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],
+  display: "swap",
 });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
+  display: "swap",
 });
 
 // ==========================================
-// SEO
+// METADATA
 // ==========================================
 
 export const metadata: Metadata = {
-  title: "GetKnowify Admin",
-  description: "Real-time analytics & quiz platform",
+  title: {
+    default: "GetKnowify Admin",
+    template: "%s | GetKnowify Admin",
+  },
 
-  // Prevent search engines from indexing the admin panel
+  description:
+    "Manage GetKnowify quizzes, letters, wishes and analytics.",
+
   robots: {
     index: false,
     follow: false,
     nocache: true,
+
     googleBot: {
       index: false,
       follow: false,
       noimageindex: true,
-      "max-video-preview": -1,
-      "max-image-preview": "none",
-      "max-snippet": -1,
     },
   },
 };
@@ -53,20 +62,26 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`
-        ${geistSans.variable}
-        ${geistMono.variable}
-        h-full
-        antialiased
-      `}
+      className={`${geistSans.variable} ${geistMono.variable}`}
     >
-      <body className="min-h-full flex flex-col bg-zinc-100">
-        {children}
+      <body className={`${geistSans.className} antialiased`}>
+        <div className="admin-root-layout">
 
-        
-        
+          {/* GLOBAL NAVIGATION */}
 
-        
+          <div className="admin-navbar-wrapper">
+            <Suspense fallback={null}>
+              <AdminNavbar />
+            </Suspense>
+          </div>
+
+          {/* DASHBOARD CONTENT */}
+
+          <div className="admin-page-content">
+            {children}
+          </div>
+
+        </div>
       </body>
     </html>
   );
